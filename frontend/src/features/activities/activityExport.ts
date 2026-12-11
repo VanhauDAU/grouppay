@@ -148,7 +148,7 @@ export async function exportActivitiesXlsx(opts: {
   XLSX.utils.book_append_sheet(wb, sheet1, 'Hoạt động');
   XLSX.utils.book_append_sheet(wb, sheet2, 'Chi tiết khoản chi');
 
-  const stamp = toLocalInput(new Date()).replace(/[-:T]/g, '').slice(0, 12);
+  const stamp = toLocalInput(new Date()).replace(/\D/g, '').slice(0, 12);
   const name = `khoan-chi${groupName ? '-' + safeFilePart(groupName) : ''}-${stamp}.xlsx`;
   XLSX.writeFile(wb, name);
 }
