@@ -11,6 +11,9 @@ import {
   SlidersHorizontal,
   FileSpreadsheet,
   Printer,
+  Image as ImageIcon,
+  Pencil,
+  History,
   X
 } from 'lucide-react';
 import { formatVND, formatDateTime } from '../../utils/format.js';
@@ -28,6 +31,8 @@ import {
   exportActivitiesXlsx,
   type ExportExpense
 } from './activityExport.js';
+import { ExportActivitiesImageModal } from './ExportActivitiesImageModal.js';
+import { CreateActivityModal } from './CreateActivityModal.js';
 
 type StatusFilter = 'ALL' | 'ACTIVE' | 'CANCELLED';
 type Preset = 'today' | '7d' | 'month' | 'lastMonth' | 'all';
@@ -77,6 +82,8 @@ interface ActivitiesViewProps {
   groupCode: string;
   groupName?: string;
   currentMemberId?: string | null;
+  /** Thiết bị này giữ mã chủ nhóm */
+  isOwner?: boolean;
   members: Member[];
   activities: any[];
   onRefresh: () => void;
@@ -87,6 +94,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   groupCode,
   groupName,
   currentMemberId,
+  isOwner = false,
   members,
   activities,
   onRefresh,
@@ -105,6 +113,9 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [isExporting, setIsExporting] = useState(false);
   const [printData, setPrintData] = useState<{ expenses: ExportExpense[] } | null>(null);
+  const [isImageOpen, setIsImageOpen] = useState(false);
+  const [editingActivity, setEditingActivity] = useState<any | null>(null);
+  const [imageExpenses, setImageExpenses] = useState<ExportExpense[] | null>(null);
 
   const fromMs = parseFrom(fromValue);
   const toMs = parseTo(toValue);
@@ -190,6 +201,17 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
     const expenses = await loadExpenses();
     setIsExporting(false);
     if (expenses) setPrintData({ expenses });
+  };
+
+  const handleOpenImage = async () => {
+    if (filteredActivities.length === 0) {
+      toast.error('Không có khoản chi nào để xuất ảnh');
+      return;
+    }
+    setImageExpenses(null);
+    setIsImageOpen(true);
+    const expenses = await loadExpenses();
+    setImageExpenses(expenses || []);
   };
 
   // Khi vùng in đã render xong thì mở hộp thoại in
@@ -288,7 +310,7 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
           title="Xuất danh sách đang lọc ra file Excel"
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Xuất Excel</span>
+          <span>Excel</span>
         </button>
         <button
           onClick={handlePrint}
@@ -298,6 +320,15 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
         >
           <Printer className="w-3.5 h-3.5" />
           <span>In</span>
+        </button>
+        <button
+          onClick={handleOpenImage}
+          disabled={isExporting}
+          className="flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border bg-white border-slate-200 text-slate-600 hover:border-slate-300 transition disabled:opacity-50"
+          title="Xuất danh sách đang lọc thành ảnh để lưu / gửi nhóm"
+        >
+          <ImageIcon className="w-3.5 h-3.5" />
+          <span>Ảnh</span>
         </button>
       </div>
 
@@ -563,18 +594,67 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
               </div>
             )}
 
-            {/* Nút hủy hoạt động */}
-            {selectedActivity.status === 'ACTIVE' && (
-              <div className="pt-3 border-t border-slate-100 flex justify-end">
+            {/* Lịch sử chỉnh sửa */}
+            {selectedActivity.revisions && selectedActivity.revisions.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                  <History className="w-3.5 h-3.5" /> Lịch sử chỉnh sửa ({selectedActivity.revisions.length})
+                </h4>
+                <div className="space-y-1.5">
+                  {selectedActivity.revisions.map((r: any) => (
+                    <div key={r.id} className="text-xs bg-amber-50/60 border border-amber-100 p-2.5 rounded-xl">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800">
+                          {members.find((m) => m.id === r.modified_by_member_id)?.name || 'Không rõ'}
+                        </span>
+                        <span className="text-slate-400">{formatDateTime(r.created_at)}</span>
+                      </div>
+                      <div className="text-slate-600 mt-0.5">{r.reason}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Sửa / hủy hoạt động */}
+            {selectedActivity.status === 'ACTIVE' && (() => {
+              const isCreator = Boolean(currentMemberId && currentMemberId === selectedActivity.created_by_member_id);
+              const canEditRole = isCreator || isOwner;
+              const multiExpense = (selectedActivity.expenses?.length || 0) !== 1;
+              const pending = Boolean(selectedActivity.has_pending_payment);
+              const creatorName = members.find((m) => m.id === selectedActivity.created_by_member_id)?.name;
+              // Điều kiện chung cho cả sửa và hủy
+              const changeBlocked = !canEditRole
+                ? `Chỉ ${creatorName ? `${creatorName} (người tạo)` : 'người tạo'} hoặc chủ nhóm được sửa / hủy khoản chi này.`
+                : pending
+                ? 'Đang có khoản "Báo trả" chờ xác nhận liên quan. Xác nhận hoặc từ chối trước rồi mới sửa / hủy.'
+                : null;
+              const blockedReason =
+                changeBlocked || (multiExpense ? 'Hoạt động gồm nhiều khoản chi, chưa hỗ trợ sửa trong app.' : null);
+              return (
+              <div className="pt-3 border-t border-slate-100 space-y-2">
+                {blockedReason && <p className="text-[11px] text-slate-500 text-right">{blockedReason}</p>}
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={() => setEditingActivity(selectedActivity)}
+                  disabled={Boolean(blockedReason)}
+                  className="text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 px-4 py-2.5 rounded-xl transition flex items-center space-x-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Sửa</span>
+                </button>
                 <button
                   onClick={() => setIsCancelModalOpen(true)}
-                  className="text-xs font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 px-4 py-2.5 rounded-xl transition flex items-center space-x-1.5"
+                  disabled={Boolean(changeBlocked)}
+                  className="disabled:opacity-40 disabled:cursor-not-allowed text-xs font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 px-4 py-2.5 rounded-xl transition flex items-center space-x-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Hủy hoạt động này</span>
                 </button>
               </div>
-            )}
+              </div>
+              );
+            })()}
           </div>
         )}
       </Modal>
@@ -619,6 +699,36 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
           </div>
         </div>
       </Modal>
+
+      <CreateActivityModal
+        isOpen={Boolean(editingActivity)}
+        onClose={() => setEditingActivity(null)}
+        groupCode={groupCode}
+        currentMemberId={currentMemberId}
+        members={members as any}
+        editActivity={editingActivity}
+        onSuccess={async () => {
+          const id = editingActivity?.id;
+          onRefresh();
+          if (id) {
+            const res = await api.getActivityDetail(groupCode, id);
+            if (res.success && res.data) setSelectedActivity(res.data);
+          }
+        }}
+      />
+
+      <ExportActivitiesImageModal
+        isOpen={isImageOpen}
+        onClose={() => setIsImageOpen(false)}
+        groupName={groupName}
+        groupCode={groupCode}
+        activities={filteredActivities}
+        expenses={imageExpenses}
+        members={members}
+        from={fromValue}
+        to={toValue}
+        total={filteredTotal}
+      />
 
       {printData &&
         createPortal(
