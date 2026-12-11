@@ -687,6 +687,7 @@ export function App() {
             groupCode={currentGroupCode}
             groupName={groupInfo?.name}
             currentMemberId={currentMember?.id}
+            isOwner={isGroupOwner}
             members={members}
             activities={activities}
             onRefresh={fetchAllData}

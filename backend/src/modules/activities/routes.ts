@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { nanoid } from 'nanoid';
 import {
   CreateActivitySchema,
@@ -10,7 +10,7 @@ import {
   type ReconciledObligation
 } from '@tinhtien/shared';
 import type { AppEnv } from '../../middleware/groupAuth.js';
-import { requireGroup } from '../../middleware/groupAuth.js';
+import { requireGroup, isGroupOwner } from '../../middleware/groupAuth.js';
 import { getDb, type DatabaseHelper } from '../../db/db.js';
 import { broadcastGroupEvent, auditStatement, notificationStatement } from '../../services/realtime.js';
 import { pushToMembers } from '../../services/push.js';
@@ -152,12 +152,62 @@ activitiesRouter.get('/:groupCode/activities/:id', requireGroup, async (c) => {
       ...activity,
       expenses: expenseDetails,
       obligations,
-      revisions
+      revisions,
+      has_pending_payment: await hasPendingPayment(db, activityId)
     }
   });
 });
 
 // ---------- helpers dùng chung cho tạo / sửa / hủy ----------
+
+/**
+ * Có khoản "Báo trả" đang chờ xác nhận trỏ vào nợ của hoạt động này không.
+ * Sửa lúc này sẽ hủy các khoản nợ đó -> khi xác nhận, tiền không được trừ vào đâu.
+ */
+async function hasPendingPayment(db: DatabaseHelper, activityId: string) {
+  const row = await db.queryFirst<{ one: number }>(
+    `SELECT 1 AS one
+     FROM payment_allocations pa
+     JOIN payments p ON p.id = pa.payment_id
+     JOIN debt_obligations ob ON ob.id = pa.debt_obligation_id
+     WHERE ob.source_id = ? AND ob.source_type IN ('EXPENSE', 'ADJUSTMENT') AND ob.status != 'CANCELLED'
+       AND p.status = 'PENDING_CONFIRMATION'
+     LIMIT 1`,
+    [activityId]
+  );
+  return Boolean(row);
+}
+
+/**
+ * Điều kiện chung để sửa / hủy hoạt động: chỉ người tạo hoặc chủ nhóm, và không còn
+ * khoản "Báo trả" chờ xác nhận. Trả về response lỗi, hoặc null nếu được phép.
+ */
+async function changeDenied(
+  c: Context<AppEnv>,
+  db: DatabaseHelper,
+  activity: { id: string; created_by_member_id: string },
+  verb: 'sửa' | 'hủy'
+) {
+  const currentMember = c.get('currentMember');
+  const isCreator = Boolean(currentMember && currentMember.id === activity.created_by_member_id);
+  if (!isCreator && !isGroupOwner(c)) {
+    return c.json(
+      { success: false, code: 'FORBIDDEN', error: `Chỉ người tạo khoản chi hoặc chủ nhóm mới được ${verb}` },
+      403
+    );
+  }
+  if (await hasPendingPayment(db, activity.id)) {
+    return c.json(
+      {
+        success: false,
+        code: 'PENDING_PAYMENT',
+        error: `Đang có khoản "Báo trả" chờ xác nhận liên quan đến khoản chi này. Xác nhận hoặc từ chối trước rồi mới ${verb}.`
+      },
+      409
+    );
+  }
+  return null;
+}
 
 async function loadGroupMemberIds(db: DatabaseHelper, groupId: string) {
   const rows = await db.queryAll<{ id: string }>(`SELECT id FROM members WHERE group_id = ?`, [groupId]);
@@ -364,6 +414,8 @@ activitiesRouter.patch('/:groupCode/activities/:id', requireGroup, async (c) => 
   if (oldActivity.status === 'CANCELLED') {
     return c.json({ success: false, error: 'Không thể chỉnh sửa hoạt động đã bị hủy' }, 400);
   }
+  const denied = await changeDenied(c, db, oldActivity, 'sửa');
+  if (denied) return denied;
 
   const ledger = buildActivityLedger(expenses, await loadGroupMemberIds(db, group.id));
   if (!ledger.ok) {
@@ -402,7 +454,15 @@ activitiesRouter.patch('/:groupCode/activities/:id', requireGroup, async (c) => 
     db.prepare(`DELETE FROM expenses WHERE activity_id = ?`, [activityId]),
     ...expenseStatements(db, group.id, activityId, modifierId, ledger.expenses, now),
     ...obligationStatements(db, group.id, activityId, reconciled, now),
-    auditStatement(db, group.id, modifierId, 'ACTIVITY_UPDATED', 'activity', activityId, { reason, totalAmount: ledger.totalAmount })
+    auditStatement(db, group.id, modifierId, 'ACTIVITY_UPDATED', 'activity', activityId, { reason, totalAmount: ledger.totalAmount }),
+    notificationStatement(
+      db,
+      group.id,
+      null,
+      'ACTIVITY_UPDATED',
+      `${currentMember?.name || 'Chủ nhóm'} sửa "${title || oldActivity.title}"`,
+      `Tổng mới ${ledger.totalAmount.toLocaleString('vi-VN')}đ · Lý do: ${reason}`
+    )
   ];
 
   if (hadSettlement) {
@@ -450,6 +510,8 @@ activitiesRouter.post('/:groupCode/activities/:id/cancel', requireGroup, async (
   if (activity.status === 'CANCELLED') {
     return c.json({ success: false, error: 'Hoạt động này đã bị hủy trước đó' }, 400);
   }
+  const denied = await changeDenied(c, db, activity, 'hủy');
+  if (denied) return denied;
 
   const cancellerId = currentMember?.id || activity.created_by_member_id;
   const liveObligations = await loadLiveActivityObligations(db, activityId);

@@ -145,6 +145,7 @@ export const api = {
       method: 'PATCH',
       groupCode,
       memberId,
+      asOwner: true,
       body: JSON.stringify(data)
     }),
 
@@ -153,6 +154,7 @@ export const api = {
       method: 'POST',
       groupCode,
       memberId,
+      asOwner: true,
       body: JSON.stringify({ reason })
     }),
 

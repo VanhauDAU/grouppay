@@ -21,13 +21,19 @@ interface CreateActivityModalProps {
   currentMemberId?: string | null;
   members: Member[];
   onSuccess: () => void;
+  /** Chi tiết hoạt động (từ getActivityDetail) khi mở ở chế độ sửa; bỏ trống = tạo mới */
+  editActivity?: any | null;
 }
 
 type MoneyMap = Record<string, number | ''>;
 
 /** Giờ địa phương dạng yyyy-MM-ddTHH:mm cho input datetime-local (toISOString() là giờ UTC -> lệch 7 tiếng) */
 function nowLocalInput() {
-  const d = new Date();
+  return toLocalInputValue(new Date());
+}
+
+function toLocalInputValue(input: Date) {
+  const d = new Date(input);
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 }
@@ -118,9 +124,22 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
   groupCode,
   currentMemberId,
   members,
-  onSuccess
+  onSuccess,
+  editActivity
 }) => {
-  const activeMembers = useMemo(() => members.filter((m) => m.status === 'ACTIVE'), [members]);
+  const isEdit = Boolean(editActivity);
+  const editExpense = editActivity?.expenses?.[0];
+  // Khi sửa: vẫn hiện thành viên đã rời nhóm nếu họ có trong khoản chi cũ
+  const involvedIds = useMemo(() => {
+    const ids = new Set<string>();
+    editExpense?.payers?.forEach((p: any) => ids.add(p.member_id));
+    editExpense?.splits?.forEach((sp: any) => ids.add(sp.member_id));
+    return ids;
+  }, [editExpense]);
+  const activeMembers = useMemo(
+    () => members.filter((m) => m.status === 'ACTIVE' || involvedIds.has(m.id)),
+    [members, involvedIds]
+  );
   const activeIds = useMemo(() => activeMembers.map((m) => m.id), [activeMembers]);
 
   const [title, setTitle] = useState('');
@@ -139,13 +158,42 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
   const [customSplits, setCustomSplits] = useState<MoneyMap>({});
 
   const [showMore, setShowMore] = useState(false);
+  const [reason, setReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const lastOpenWasEditRef = useRef(false);
 
   // Khởi tạo form MỖI LẦN MỞ. Không phụ thuộc `members` để dữ liệu đồng bộ ngầm (realtime)
   // không xóa mất lựa chọn người dùng đang thao tác dở.
   useLayoutEffect(() => {
     if (!isOpen) return;
+    setReason('');
+    if (editActivity && editExpense) {
+      const payers: any[] = editExpense.payers || [];
+      const splits: any[] = editExpense.splits || [];
+      setTitle(editActivity.title || '');
+      setDescription(editActivity.description || '');
+      setOccurredAt(toLocalInputValue(new Date(editActivity.occurred_at)));
+      setExpenseAmount(Number(editExpense.amount) || '');
+      setPayerIds(payers.map((p) => p.member_id));
+      setMultiPayer(payers.length > 1);
+      setPayerAmounts(Object.fromEntries(payers.map((p) => [p.member_id, Number(p.amount_paid) || 0])));
+      setParticipants(splits.map((sp) => sp.member_id));
+      const exact = editExpense.split_type === 'EXACT';
+      setSplitType(exact ? 'EXACT' : 'EQUAL');
+      setCustomSplits(exact ? Object.fromEntries(splits.map((sp) => [sp.member_id, Number(sp.amount_owed) || 0])) : {});
+      setShowMore(true);
+      lastOpenWasEditRef.current = true;
+      return;
+    }
+    // Vừa đóng form sửa mà chưa lưu: không để lại dữ liệu cũ khi thêm mới
+    if (lastOpenWasEditRef.current) {
+      lastOpenWasEditRef.current = false;
+      setTitle('');
+      setDescription('');
+      setExpenseAmount('');
+      setShowMore(false);
+    }
     const ids = members.filter((m) => m.status === 'ACTIVE').map((m) => m.id);
     const me = currentMemberId && ids.includes(currentMemberId) ? currentMemberId : ids[0];
     setPayerIds(me ? [me] : []);
@@ -156,7 +204,7 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
     setCustomSplits({});
     setOccurredAt(nowLocalInput());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
+  }, [isOpen, editActivity?.id]);
 
   const amt = Number(expenseAmount) || 0;
   const orderedParticipants = activeIds.filter((id) => participants.includes(id));
@@ -249,15 +297,15 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
       customPayload = orderedParticipants.map((id) => ({ memberId: id, amountOwed: Number(customSplits[id]) || 0 }));
     }
 
+    if (isEdit && reason.trim().length < 2) return toast.error('Vui lòng nhập lý do sửa');
+
     // Khóa bằng ref: chặn bấm đúp tạo 2 hoạt động trùng
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      const creatorId = currentMemberId || payersPayload[0].memberId;
-      const res = await api.createActivity(groupCode, creatorId, {
+      const payload = {
         title: title.trim(),
-        description: description.trim() || undefined,
         occurredAt: new Date(occurredAt).toISOString(),
         expenses: [
           {
@@ -269,17 +317,27 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
             customSplits: customPayload
           }
         ]
-      });
+      };
+      const res = isEdit
+        ? await api.updateActivity(groupCode, currentMemberId || '', editActivity.id, {
+            ...payload,
+            description: description.trim() || null,
+            reason: reason.trim()
+          })
+        : await api.createActivity(groupCode, currentMemberId || payersPayload[0].memberId, {
+            ...payload,
+            description: description.trim() || undefined
+          });
 
       if (res.success) {
         playSound('success');
-        toast.success('Đã lưu khoản chi!');
+        toast.success(isEdit ? 'Đã cập nhật khoản chi!' : 'Đã lưu khoản chi!');
         resetForm();
         onSuccess();
         onClose();
       } else {
         playSound('error');
-        toast.error(res.error || 'Không thể tạo hoạt động');
+        toast.error(res.error || (isEdit ? 'Không thể sửa khoản chi' : 'Không thể tạo hoạt động'));
       }
     } finally {
       submittingRef.current = false;
@@ -291,7 +349,7 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
     `px-2 py-0.5 rounded-md transition ${active ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'}`;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Thêm hoạt động chi tiêu" maxWidth="md">
+    <Modal isOpen={isOpen} onClose={onClose} title={isEdit ? 'Sửa khoản chi' : 'Thêm hoạt động chi tiêu'} maxWidth="md">
       <form onSubmit={handleCreateActivity} className="space-y-3">
         {/* 1. Số tiền */}
         <div className="bg-slate-50/80 p-3 rounded-2xl border border-slate-200/90 text-center">
@@ -547,6 +605,23 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
           )}
         </div>
 
+        {isEdit && (
+          <div>
+            <input
+              type="text"
+              aria-label="Lý do sửa"
+              placeholder="Lý do sửa (bắt buộc): Nhập nhầm số tiền, thêm người..."
+              value={reason}
+              maxLength={255}
+              onChange={(e) => setReason(e.target.value)}
+              className="w-full bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-500"
+            />
+            <p className="text-[10.5px] text-slate-400 mt-1 px-0.5">
+              Cả nhóm sẽ thấy lý do này. Tiền ai đã trả vẫn được giữ, công nợ được tính lại theo số mới.
+            </p>
+          </div>
+        )}
+
         {/* Nút lưu */}
         <div className="pt-1 flex items-center space-x-2">
           <button
@@ -561,7 +636,13 @@ export const CreateActivityModal: React.FC<CreateActivityModalProps> = ({
             disabled={isSubmitting}
             className="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-extrabold py-3 px-4 rounded-xl text-xs shadow-xs transition active:scale-95 disabled:opacity-50"
           >
-            {isSubmitting ? 'Đang lưu...' : amt > 0 ? `Lưu chi tiêu (${formatVND(amt)})` : 'Lưu hoạt động'}
+            {isSubmitting
+              ? 'Đang lưu...'
+              : isEdit
+              ? `Lưu thay đổi${amt > 0 ? ` (${formatVND(amt)})` : ''}`
+              : amt > 0
+              ? `Lưu chi tiêu (${formatVND(amt)})`
+              : 'Lưu hoạt động'}
           </button>
         </div>
       </form>
