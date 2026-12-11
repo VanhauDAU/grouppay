@@ -73,8 +73,13 @@ export async function loadTotalExpense(db: DatabaseHelper, groupId: string) {
   return row?.total || 0;
 }
 
-export function computeBalances(members: { id: string; name: string; avatarUrl?: string | null }[], obligations: any[]) {
-  const netBalances = calculateMemberNetBalances(members, obligations).map((b) => ({
+export function computeBalances(
+  members: { id: string; name: string; avatarUrl?: string | null; status?: string }[],
+  obligations: any[]
+) {
+  // Thành viên đã bị xóa (REMOVED) chắc chắn không còn nợ -> không hiển thị trong số dư nhóm
+  const visibleMembers = members.filter((m) => m.status !== 'REMOVED');
+  const netBalances = calculateMemberNetBalances(visibleMembers, obligations).map((b) => ({
     ...b,
     avatarUrl: members.find((m) => m.id === b.memberId)?.avatarUrl || null
   }));

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { VIETNAM_BANKS } from '@tinhtien/shared';
+import { VIETNAM_BANKS, generateVietQrEmvCo } from '@tinhtien/shared';
+import { QRCodeSVG } from 'qrcode.react';
 import { Modal } from '../../components/common/Modal.js';
 import { api } from '../../services/api.js';
 import { toast } from 'sonner';
@@ -29,6 +30,28 @@ export const BankConfigModal: React.FC<BankConfigModalProps> = ({
   const [accountNumber, setAccountNumber] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const hasExisting = Boolean(member?.bankAccount?.accountNumber);
+  const cleanAccount = accountNumber.replace(/\s+/g, '');
+  const previewQr =
+    cleanAccount.length >= 4 && selectedBankBin
+      ? generateVietQrEmvCo({ bankBin: selectedBankBin, accountNumber: cleanAccount, accountHolderName: accountHolder })
+      : null;
+
+  const handleDeleteBank = async () => {
+    if (!member || isDeleting) return;
+    if (!window.confirm(`Xóa tài khoản nhận tiền của ${member.name}? Mọi người sẽ không quét QR trả cho ${member.name} được nữa.`)) return;
+    setIsDeleting(true);
+    const res = await api.deleteMemberBank(groupCode, member.id);
+    setIsDeleting(false);
+    if (res.success) {
+      toast.success('Đã xóa tài khoản VietQR');
+      onSuccess();
+      onClose();
+    } else {
+      toast.error(res.error || 'Không thể xóa tài khoản');
+    }
+  };
 
   useEffect(() => {
     if (member) {
@@ -66,7 +89,7 @@ export const BankConfigModal: React.FC<BankConfigModalProps> = ({
       bankBin: selectedBank.bin,
       bankCode: selectedBank.code,
       bankName: selectedBank.shortName,
-      accountNumber: accountNumber.trim(),
+      accountNumber: cleanAccount,
       accountHolder: accountHolder.trim().toUpperCase(),
       isQrEnabled: true
     });
@@ -89,7 +112,8 @@ export const BankConfigModal: React.FC<BankConfigModalProps> = ({
     >
       <form onSubmit={handleSaveBank} className="space-y-4">
         <p className="text-xs text-slate-500">
-          Thông tin ngân hàng này dùng để tự động tạo mã QR VietQR Napas khi các thành viên khác trả nợ cho bạn.
+          Tài khoản này dùng để tạo mã VietQR khi mọi người trả nợ cho <b>{member?.name || 'thành viên'}</b>. Người tạo
+          nhóm có thể cài thay cho từng thành viên.
         </p>
 
         <div>
@@ -137,7 +161,19 @@ export const BankConfigModal: React.FC<BankConfigModalProps> = ({
           />
         </div>
 
-        <div className="pt-2">
+        {previewQr && (
+          <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+            <div className="bg-white p-1.5 rounded-xl border border-slate-200 flex-shrink-0">
+              <QRCodeSVG value={previewQr} size={84} level="M" />
+            </div>
+            <div className="text-[11px] text-slate-500 leading-snug">
+              <div className="font-bold text-slate-700 mb-0.5">Xem trước mã QR</div>
+              Dùng app ngân hàng quét thử để chắc chắn ra đúng tên <b>{accountHolder || '...'}</b> trước khi lưu.
+            </div>
+          </div>
+        )}
+
+        <div className="pt-2 space-y-2">
           <button
             type="submit"
             disabled={isSubmitting}
@@ -145,6 +181,16 @@ export const BankConfigModal: React.FC<BankConfigModalProps> = ({
           >
             {isSubmitting ? 'Đang lưu...' : 'Lưu tài khoản VietQR'}
           </button>
+          {hasExisting && (
+            <button
+              type="button"
+              onClick={handleDeleteBank}
+              disabled={isDeleting}
+              className="w-full text-rose-600 hover:bg-rose-50 font-bold py-2.5 rounded-2xl text-xs transition disabled:opacity-50"
+            >
+              {isDeleting ? 'Đang xóa...' : 'Xóa tài khoản này'}
+            </button>
+          )}
         </div>
       </form>
     </Modal>

@@ -6,7 +6,9 @@ import {
   UserX,
   UserCheck,
   Building2,
-  Palette
+  Palette,
+  Trash2,
+  QrCode
 } from 'lucide-react';
 import { getInitials } from '../../utils/format.js';
 import { getMemberTheme } from '../../utils/theme.js';
@@ -33,6 +35,8 @@ interface MembersViewProps {
   onCloseAddModal: () => void;
   onOpenBankConfig: (member: Member) => void;
   onOpenThemePicker?: (member: Member) => void;
+  /** Thiết bị đã tạo nhóm: được xóa thành viên */
+  isOwner?: boolean;
 }
 
 export const MembersView: React.FC<MembersViewProps> = ({
@@ -44,8 +48,31 @@ export const MembersView: React.FC<MembersViewProps> = ({
   onOpenAddModal,
   onCloseAddModal,
   onOpenBankConfig,
-  onOpenThemePicker
+  onOpenThemePicker,
+  isOwner = false
 }) => {
+  const visibleMembers = members.filter((m) => m.status !== 'REMOVED');
+  const [removingId, setRemovingId] = useState<string | null>(null);
+
+  const handleRemove = async (member: Member) => {
+    if (removingId) return;
+    if (
+      !window.confirm(
+        `Xóa "${member.name}" khỏi nhóm?\n\nChỉ xóa được khi người này đã hết công nợ. Lịch sử chi tiêu cũ vẫn được giữ nguyên.`
+      )
+    )
+      return;
+    setRemovingId(member.id);
+    const res = await api.removeMember(groupCode, member.id, currentMemberId);
+    setRemovingId(null);
+    if (res.success) {
+      toast.success(res.message || `Đã xóa ${member.name} khỏi nhóm`);
+      onRefresh();
+    } else {
+      toast.error(res.error || 'Không thể xóa thành viên');
+    }
+  };
+
   const [newMemberName, setNewMemberName] = useState('');
   const [isAdding, setIsAdding] = useState(false);
 
@@ -111,7 +138,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-sm font-bold text-slate-800">Thành viên ({members.length})</h3>
+          <h3 className="text-sm font-bold text-slate-800">Thành viên ({visibleMembers.length})</h3>
           <p className="text-[11px] text-slate-400">Quản lý tên, màu sắc nhận diện và VietQR nhận tiền</p>
         </div>
 
@@ -127,7 +154,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
 
       {/* Danh sách thành viên */}
       <div className="space-y-2">
-        {members.map((m) => {
+        {visibleMembers.map((m) => {
           const isMe = currentMemberId === m.id;
           const isInactive = m.status === 'INACTIVE';
           const bank = m.bankAccount;
@@ -177,9 +204,23 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       )}
                     </div>
 
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      {isInactive ? 'Đã ngừng hoạt động' : 'Thành viên nhóm'}
-                    </div>
+                    {bank?.accountNumber ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenBankConfig(m)}
+                        className="text-[11px] text-emerald-700 mt-0.5 flex items-center gap-1 hover:underline text-left"
+                        title="Sửa tài khoản nhận tiền"
+                      >
+                        <Building2 className="w-3 h-3 flex-shrink-0" />
+                        <span className="truncate max-w-[170px]">
+                          {bank.bankCode || bank.bankName} · {bank.accountNumber}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {isInactive ? 'Đã ngừng hoạt động' : 'Chưa cài VietQR nhận tiền'}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -194,6 +235,18 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <Palette className="w-3.5 h-3.5" style={{ color: theme.hex }} />
                     </button>
                   )}
+
+                  <button
+                    onClick={() => onOpenBankConfig(m)}
+                    className={`p-1.5 rounded-xl transition ${
+                      bank?.accountNumber
+                        ? 'text-emerald-600 hover:bg-emerald-50'
+                        : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                    }`}
+                    title={bank?.accountNumber ? 'Sửa VietQR nhận tiền' : 'Cài VietQR nhận tiền'}
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                  </button>
 
                   <button
                     onClick={() => {
@@ -217,6 +270,17 @@ export const MembersView: React.FC<MembersViewProps> = ({
                   >
                     {isInactive ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />}
                   </button>
+
+                  {isOwner && (
+                    <button
+                      onClick={() => handleRemove(m)}
+                      disabled={removingId === m.id}
+                      className="p-1.5 rounded-xl transition text-slate-300 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                      title="Xóa khỏi nhóm"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

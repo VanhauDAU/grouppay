@@ -1,4 +1,4 @@
-export type MemberStatus = 'ACTIVE' | 'INACTIVE';
+export type MemberStatus = 'ACTIVE' | 'INACTIVE' | 'REMOVED';
 
 export interface Group {
   id: string;
@@ -225,6 +225,7 @@ export interface SettlementProposal {
 export type RealtimeEventType =
   | 'member.created'
   | 'member.updated'
+  | 'member.removed'
   | 'activity.created'
   | 'activity.updated'
   | 'activity.cancelled'

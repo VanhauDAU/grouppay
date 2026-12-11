@@ -155,7 +155,10 @@ groupsRouter.get('/:groupCode/sync', requireGroup, async (c) => {
     db.queryAll<any>(
       `SELECT a.*,
               COALESCE(SUM(e.amount), 0) as total_amount,
-              COUNT(e.id) as expense_count
+              COUNT(e.id) as expense_count,
+              (SELECT GROUP_CONCAT(DISTINCT ep.member_id)
+                 FROM expense_payers ep JOIN expenses e2 ON e2.id = ep.expense_id
+                WHERE e2.activity_id = a.id) as payer_ids
        FROM activities a
        LEFT JOIN expenses e ON e.activity_id = a.id
        WHERE a.group_id = ?
@@ -340,6 +343,9 @@ groupsRouter.post('/:groupCode/join', requireGroup, async (c) => {
 
   if (!member) {
     return c.json({ success: false, error: 'Thành viên không thuộc nhóm này' }, 404);
+  }
+  if (member.status === 'REMOVED') {
+    return c.json({ success: false, error: 'Thành viên này đã bị xóa khỏi nhóm' }, 410);
   }
 
   const sessionToken = nanoid(32);

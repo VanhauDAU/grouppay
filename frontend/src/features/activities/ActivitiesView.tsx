@@ -31,6 +31,7 @@ interface ActivitiesViewProps {
 export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
   groupCode,
   currentMemberId,
+  members,
   activities,
   onRefresh,
   onOpenCreateModal
@@ -126,6 +127,14 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
         <div className="space-y-2.5">
           {filteredActivities.map((act) => {
             const isCancelled = act.status === 'CANCELLED';
+            // Người trả tiền: 1 người -> ghi tên, nhiều người -> ghi số người
+            const payerIds: string[] = act.payer_ids ? String(act.payer_ids).split(',').filter(Boolean) : [];
+            const payerLabel =
+              payerIds.length === 0
+                ? null
+                : payerIds.length === 1
+                ? `${members.find((m) => m.id === payerIds[0])?.name || '1 người'} trả`
+                : `${payerIds.length} người trả`;
             return (
               <div
                 key={act.id}
@@ -167,9 +176,16 @@ export const ActivitiesView: React.FC<ActivitiesViewProps> = ({
                 </div>
 
                 <div className="flex items-center space-x-2">
-                  <span className={`text-base font-extrabold ${isCancelled ? 'text-slate-400' : 'text-slate-900'}`}>
-                    {formatVND(act.total_amount)}
-                  </span>
+                  <div className="text-right">
+                    <span className={`block text-base font-extrabold ${isCancelled ? 'text-slate-400' : 'text-slate-900'}`}>
+                      {formatVND(act.total_amount)}
+                    </span>
+                    {payerLabel && (
+                      <span className="block text-[11px] font-semibold text-emerald-700 truncate max-w-[120px] ml-auto">
+                        {payerLabel}
+                      </span>
+                    )}
+                  </div>
                   <ChevronRight className="w-4 h-4 text-slate-300" />
                 </div>
               </div>

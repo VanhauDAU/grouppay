@@ -37,7 +37,10 @@ activitiesRouter.get('/:groupCode/activities', requireGroup, async (c) => {
   }>(
     `SELECT a.*,
             COALESCE(SUM(e.amount), 0) as total_amount,
-            COUNT(e.id) as expense_count
+            COUNT(e.id) as expense_count,
+            (SELECT GROUP_CONCAT(DISTINCT ep.member_id)
+               FROM expense_payers ep JOIN expenses e2 ON e2.id = ep.expense_id
+              WHERE e2.activity_id = a.id) as payer_ids
      FROM activities a
      LEFT JOIN expenses e ON e.activity_id = a.id
      WHERE a.group_id = ?

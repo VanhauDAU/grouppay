@@ -1,3 +1,4 @@
+import { normalizeGroupCodeInput } from '@tinhtien/shared';
 /** Danh sách nhóm đã tham gia trên thiết bị này (lưu cục bộ, không tốn request) */
 export interface RecentGroup {
   id?: string;
@@ -72,7 +73,11 @@ export function saveOwnerToken(publicCode: string, token: string) {
 export function getOwnerToken(publicCode: string | null): string | null {
   if (!publicCode) return null;
   try {
-    return localStorage.getItem(`tinhtien_owner_${publicCode}`);
+    // Link có thể gõ "k7mq-4xpz" -> thử thêm dạng chuẩn hóa của mã nhóm
+    return (
+      localStorage.getItem(`tinhtien_owner_${publicCode}`) ||
+      localStorage.getItem(`tinhtien_owner_${normalizeGroupCodeInput(publicCode)}`)
+    );
   } catch {
     return null;
   }

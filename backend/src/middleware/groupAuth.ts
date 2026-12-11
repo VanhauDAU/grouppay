@@ -118,3 +118,20 @@ export const requireGroup: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   await next();
 };
+
+function timingSafeEqualStr(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * Thiết bị đã tạo nhóm giữ "mã chủ nhóm" (access_token) và gửi kèm header X-Owner-Token.
+ * Chủ nhóm được quản trị thay các thành viên: xóa thành viên, xác nhận trả nợ hộ...
+ */
+export function isGroupOwner(c: { req: { header: (name: string) => string | undefined }; get: (key: 'group') => AppEnv['Variables']['group'] }) {
+  const token = c.req.header('X-Owner-Token') || '';
+  const group = c.get('group');
+  return Boolean(token && group?.accessToken && timingSafeEqualStr(token, group.accessToken));
+}

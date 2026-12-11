@@ -8,7 +8,7 @@ import {
   planConfirmedSettlement
 } from '@tinhtien/shared';
 import type { AppEnv } from '../../middleware/groupAuth.js';
-import { requireGroup } from '../../middleware/groupAuth.js';
+import { requireGroup, isGroupOwner } from '../../middleware/groupAuth.js';
 import { getDb, type DatabaseHelper } from '../../db/db.js';
 import { broadcastGroupEvent } from '../../services/realtime.js';
 import { listPaymentsWithRecipient } from '../../services/snapshot.js';
@@ -45,6 +45,25 @@ async function findPendingBetween(db: DatabaseHelper, groupId: string, payerId: 
      LIMIT 1`,
     [groupId, payerId, recipientId]
   );
+}
+
+/**
+ * Ai đang thao tác thay người nhận: chính người nhận, hoặc chủ nhóm làm hộ.
+ * Thông báo luôn đứng tên người nhận để người trả hiểu đúng ai đã nhận tiền.
+ */
+async function resolveRecipientActor(c: any, db: DatabaseHelper, groupId: string, recipientId: string | null) {
+  const currentMember = c.get('currentMember');
+  if (!recipientId) return null;
+  if (currentMember && currentMember.id === recipientId) {
+    return { actorId: currentMember.id as string, recipientName: currentMember.name as string, onBehalf: false };
+  }
+  if (!isGroupOwner(c)) return null;
+  const recipient = await db.queryFirst<{ name: string }>(`SELECT name FROM members WHERE id = ? AND group_id = ?`, [
+    recipientId,
+    groupId
+  ]);
+  if (!recipient) return null;
+  return { actorId: (currentMember?.id as string | undefined) || null, recipientName: recipient.name, onBehalf: true };
 }
 
 // Danh sách các giao dịch thanh toán (1 truy vấn, không N+1)
@@ -279,6 +298,7 @@ paymentsRouter.post('/:groupCode/payments', requireGroup, async (c) => {
 // An toàn: chỉ chính người nhận mới giảm được khoản người khác đang nợ MÌNH.
 const RecordReceivedSchema = z.object({
   debtorMemberId: z.string().min(1),
+  creditorMemberId: z.string().min(1).optional(),
   amount: z.number().int('Số tiền phải là số nguyên').positive('Số tiền phải lớn hơn 0'),
   note: z.string().trim().max(200).optional(),
   idempotencyKey: z.string().min(8).max(64)
@@ -287,20 +307,30 @@ const RecordReceivedSchema = z.object({
 paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async (c) => {
   const group = c.get('group');
   const currentMember = c.get('currentMember');
-  if (!currentMember) {
-    return c.json({ success: false, error: 'Vui lòng chọn tên của bạn trước' }, 400);
-  }
   const parsed = RecordReceivedSchema.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) {
     return c.json({ success: false, error: parsed.error.issues[0].message }, 400);
   }
-  const { debtorMemberId, amount, note, idempotencyKey } = parsed.data;
-  const creditorId = currentMember.id;
+  const { debtorMemberId, creditorMemberId, amount, note, idempotencyKey } = parsed.data;
+  const db = getDb(c.env);
+
+  // Chủ nhóm được ghi nhận hộ cho BẤT KỲ cặp nào; người thường chỉ ghi nhận tiền mình nhận
+  const onBehalf = Boolean(creditorMemberId && creditorMemberId !== currentMember?.id);
+  if (onBehalf && !isGroupOwner(c)) {
+    return c.json({ success: false, error: 'Chỉ người tạo nhóm mới được xác nhận trả nợ hộ người khác' }, 403);
+  }
+  const creditorId = onBehalf ? creditorMemberId! : currentMember?.id;
+  if (!creditorId) {
+    return c.json({ success: false, error: 'Vui lòng chọn tên của bạn trước' }, 400);
+  }
   if (debtorMemberId === creditorId) {
     return c.json({ success: false, error: 'Không thể ghi nhận tiền từ chính mình' }, 400);
   }
-
-  const db = getDb(c.env);
+  const creditor = onBehalf
+    ? await db.queryFirst<{ name: string }>(`SELECT name FROM members WHERE id = ? AND group_id = ?`, [creditorId, group.id])
+    : { name: currentMember!.name };
+  if (!creditor) return c.json({ success: false, error: 'Thành viên không thuộc nhóm này' }, 400);
+  const actorId = currentMember?.id || null;
   const now = new Date().toISOString();
 
   const dup = await db.queryFirst<{ id: string }>(`SELECT id FROM payments WHERE idempotency_key = ? AND group_id = ?`, [
@@ -316,7 +346,9 @@ paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async 
       {
         success: false,
         code: 'PENDING_EXISTS',
-        error: `Người này đã báo trả ${pending.total_amount.toLocaleString('vi-VN')}đ và đang chờ bạn xác nhận. Hãy bấm "Đã nhận" ở yêu cầu đó.`
+        error: onBehalf
+          ? `Người này đã báo trả ${pending.total_amount.toLocaleString('vi-VN')}đ cho ${creditor.name} và đang chờ xác nhận. Hãy bấm "Xác nhận hộ" ở tab Thanh toán.`
+          : `Người này đã báo trả ${pending.total_amount.toLocaleString('vi-VN')}đ và đang chờ bạn xác nhận. Hãy bấm "Đã nhận" ở yêu cầu đó.`
       },
       409
     );
@@ -340,10 +372,10 @@ paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async 
   const netOwed =
     owed.reduce((sum, ob) => sum + rem(ob), 0) -
     pairObligations.filter((ob) => ob.debtor_member_id === creditorId).reduce((sum, ob) => sum + rem(ob), 0);
-  if (netOwed <= 0) return c.json({ success: false, error: `${debtor.name} hiện không còn nợ bạn` }, 400);
+  if (netOwed <= 0) return c.json({ success: false, error: `${debtor.name} hiện không còn nợ ${onBehalf ? creditor.name : 'bạn'}` }, 400);
   if (amount > netOwed) {
     return c.json(
-      { success: false, error: `${debtor.name} chỉ đang nợ bạn ${netOwed.toLocaleString('vi-VN')}đ` },
+      { success: false, error: `${debtor.name} chỉ đang nợ ${onBehalf ? creditor.name : 'bạn'} ${netOwed.toLocaleString('vi-VN')}đ` },
       400
     );
   }
@@ -381,11 +413,11 @@ paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async 
   }
   const message = `Công nợ đã được trừ${note ? ` · Ghi chú: ${note}` : ''}.`;
   statements.push(
-    guardExists(db, notificationStatementSql(), [nanoid(), group.id, debtorMemberId, 'PAYMENT_RECORDED', `${currentMember.name} đã nhận ${amount.toLocaleString('vi-VN')}đ từ bạn`, message, null, now], paymentId),
+    guardExists(db, notificationStatementSql(), [nanoid(), group.id, debtorMemberId, 'PAYMENT_RECORDED', `${creditor.name} đã nhận ${amount.toLocaleString('vi-VN')}đ từ bạn`, message, null, now], paymentId),
     guardExists(
       db,
       auditStatementSql(),
-      [nanoid(), group.id, creditorId, 'PAYMENT_RECORDED_BY_RECIPIENT', 'payment', paymentId, JSON.stringify({ debtorMemberId, amount, note: note || null }), now],
+      [nanoid(), group.id, actorId, onBehalf ? 'PAYMENT_RECORDED_BY_OWNER' : 'PAYMENT_RECORDED_BY_RECIPIENT', 'payment', paymentId, JSON.stringify({ debtorMemberId, creditorMemberId: creditorId, amount, note: note || null }), now],
       paymentId
     )
   );
@@ -395,7 +427,7 @@ paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async 
     return c.json({ success: true, duplicated: true });
   }
 
-  await broadcastGroupEvent(c.env, group.id, 'payment.confirmed', paymentId, creditorId, {
+  await broadcastGroupEvent(c.env, group.id, 'payment.confirmed', paymentId, actorId, {
     amount,
     payerMemberId: debtorMemberId,
     recipientMemberId: creditorId
@@ -406,7 +438,7 @@ paymentsRouter.post('/:groupCode/payments/record-received', requireGroup, async 
       group.id,
       { memberIds: [debtorMemberId] },
       {
-        title: `✅ ${currentMember.name} đã nhận ${amount.toLocaleString('vi-VN')}đ từ bạn`,
+        title: `✅ ${creditor.name} đã nhận ${amount.toLocaleString('vi-VN')}đ từ bạn`,
         body: `Nhóm ${group.name} · Công nợ đã được trừ${note ? ` · ${note}` : ''}.`,
         url: `/group/${group.publicCode}`,
         tag: `payment-${paymentId}`
@@ -433,8 +465,9 @@ paymentsRouter.post('/:groupCode/payments/:id/confirm', requireGroup, async (c) 
   if (payment.status !== 'PENDING_CONFIRMATION') {
     return c.json({ success: false, error: statusError(payment.status) }, 409);
   }
-  if (!currentMember || currentMember.id !== payment.recipient_member_id) {
-    return c.json({ success: false, error: 'Chỉ người nhận tiền mới được xác nhận giao dịch này' }, 403);
+  const actor = await resolveRecipientActor(c, db, group.id, payment.recipient_member_id);
+  if (!actor) {
+    return c.json({ success: false, error: 'Chỉ người nhận tiền (hoặc người tạo nhóm) mới được xác nhận giao dịch này' }, 403);
   }
 
   const recipientId = payment.recipient_member_id!;
@@ -491,7 +524,7 @@ paymentsRouter.post('/:groupCode/payments/:id/confirm', requireGroup, async (c) 
       db,
       notificationStatementSql(),
       [
-        nanoid(), group.id, payerId, 'PAYMENT_CONFIRMED', `${currentMember.name} đã nhận ${payment.total_amount.toLocaleString('vi-VN')}đ`,
+        nanoid(), group.id, payerId, 'PAYMENT_CONFIRMED', `${actor.recipientName} đã nhận ${payment.total_amount.toLocaleString('vi-VN')}đ`,
         `Khoản trả nợ của bạn đã được xác nhận, công nợ đã được trừ.`, null, now
       ],
       paymentId
@@ -499,7 +532,7 @@ paymentsRouter.post('/:groupCode/payments/:id/confirm', requireGroup, async (c) 
     guardPending(
       db,
       auditStatementSql(),
-      [nanoid(), group.id, currentMember.id, 'PAYMENT_CONFIRMED', 'payment', paymentId, JSON.stringify({ amount: payment.total_amount }), now],
+      [nanoid(), group.id, actor.actorId, 'PAYMENT_CONFIRMED', 'payment', paymentId, JSON.stringify({ amount: payment.total_amount, onBehalf: actor.onBehalf }), now],
       paymentId
     ),
     db.prepare(
@@ -524,7 +557,7 @@ paymentsRouter.post('/:groupCode/payments/:id/confirm', requireGroup, async (c) 
     await excessObligationStatement(db, group.id, paymentId, recipientId, payerId, shortfall, now, 'race').run();
   }
 
-  await broadcastGroupEvent(c.env, group.id, 'payment.confirmed', paymentId, currentMember.id, {
+  await broadcastGroupEvent(c.env, group.id, 'payment.confirmed', paymentId, actor.actorId, {
     amount: payment.total_amount,
     payerMemberId: payerId,
     recipientMemberId: recipientId
@@ -535,7 +568,7 @@ paymentsRouter.post('/:groupCode/payments/:id/confirm', requireGroup, async (c) 
       group.id,
       { memberIds: [payerId] },
       {
-        title: `✅ ${currentMember.name} đã nhận ${payment.total_amount.toLocaleString('vi-VN')}đ`,
+        title: `✅ ${actor.recipientName} đã nhận ${payment.total_amount.toLocaleString('vi-VN')}đ`,
         body: `Nhóm ${group.name} · Khoản trả nợ của bạn đã được xác nhận, công nợ đã được trừ.`,
         url: `/group/${group.publicCode}`,
         tag: `payment-${paymentId}`
@@ -569,8 +602,9 @@ paymentsRouter.post('/:groupCode/payments/:id/reject', requireGroup, async (c) =
   if (payment.status !== 'PENDING_CONFIRMATION') {
     return c.json({ success: false, error: statusError(payment.status) }, 409);
   }
-  if (!currentMember || currentMember.id !== payment.recipient_member_id) {
-    return c.json({ success: false, error: 'Chỉ người nhận tiền mới được từ chối giao dịch này' }, 403);
+  const actor = await resolveRecipientActor(c, db, group.id, payment.recipient_member_id);
+  if (!actor) {
+    return c.json({ success: false, error: 'Chỉ người nhận tiền (hoặc người tạo nhóm) mới được từ chối giao dịch này' }, 403);
   }
 
   const results = await db.batchResults([
@@ -579,7 +613,7 @@ paymentsRouter.post('/:groupCode/payments/:id/reject', requireGroup, async (c) =
       db,
       notificationStatementSql(),
       [
-        nanoid(), group.id, payment.payer_member_id, 'PAYMENT_REJECTED', `${currentMember.name} chưa nhận được ${payment.total_amount.toLocaleString('vi-VN')}đ`,
+        nanoid(), group.id, payment.payer_member_id, 'PAYMENT_REJECTED', `${actor.recipientName} chưa nhận được ${payment.total_amount.toLocaleString('vi-VN')}đ`,
         `Lý do: ${reason}. Công nợ chưa được trừ, hãy kiểm tra lại giao dịch.`, null, now
       ],
       paymentId
@@ -587,7 +621,7 @@ paymentsRouter.post('/:groupCode/payments/:id/reject', requireGroup, async (c) =
     guardPending(
       db,
       auditStatementSql(),
-      [nanoid(), group.id, currentMember.id, 'PAYMENT_REJECTED', 'payment', paymentId, JSON.stringify({ reason }), now],
+      [nanoid(), group.id, actor.actorId, 'PAYMENT_REJECTED', 'payment', paymentId, JSON.stringify({ reason }), now],
       paymentId
     ),
     db.prepare(
@@ -600,7 +634,7 @@ paymentsRouter.post('/:groupCode/payments/:id/reject', requireGroup, async (c) =
     return c.json({ success: false, error: statusError(latest?.status || 'UNKNOWN') }, 409);
   }
 
-  await broadcastGroupEvent(c.env, group.id, 'payment.rejected', paymentId, currentMember.id, {
+  await broadcastGroupEvent(c.env, group.id, 'payment.rejected', paymentId, actor.actorId, {
     reason,
     payerMemberId: payment.payer_member_id
   });
@@ -610,7 +644,7 @@ paymentsRouter.post('/:groupCode/payments/:id/reject', requireGroup, async (c) =
       group.id,
       { memberIds: [payment.payer_member_id] },
       {
-        title: `⚠️ ${currentMember.name} chưa nhận được ${payment.total_amount.toLocaleString('vi-VN')}đ`,
+        title: `⚠️ ${actor.recipientName} chưa nhận được ${payment.total_amount.toLocaleString('vi-VN')}đ`,
         body: `Nhóm ${group.name} · Lý do: ${reason}. Công nợ chưa được trừ.`,
         url: `/group/${group.publicCode}`,
         tag: `payment-${paymentId}`

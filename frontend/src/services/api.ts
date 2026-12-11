@@ -1,15 +1,19 @@
+import { getOwnerToken } from '../utils/recentGroups.js';
+
 const API_BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api` : '/api';
 
 interface RequestOptions extends RequestInit {
   groupCode?: string;
   memberId?: string;
+  /** Gửi kèm mã chủ nhóm (nếu thiết bị này là thiết bị đã tạo nhóm) */
+  asOwner?: boolean;
 }
 
 export async function apiRequest<T = any>(
   path: string,
   options: RequestOptions = {}
 ): Promise<{ success: boolean; data?: T; error?: string; message?: string; status?: number; code?: string }> {
-  const { groupCode, memberId, headers: customHeaders, ...rest } = options;
+  const { groupCode, memberId, asOwner, headers: customHeaders, ...rest } = options;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -21,6 +25,10 @@ export async function apiRequest<T = any>(
   }
   if (memberId) {
     headers['X-Member-Id'] = memberId;
+  }
+  if (asOwner && groupCode) {
+    const ownerToken = getOwnerToken(groupCode);
+    if (ownerToken) headers['X-Owner-Token'] = ownerToken;
   }
 
   try {
@@ -105,6 +113,18 @@ export const api = {
       body: JSON.stringify(bankData)
     }),
 
+  deleteMemberBank: (groupCode: string, memberId: string) =>
+    apiRequest(`/groups/${groupCode}/members/${memberId}/bank`, { method: 'DELETE', groupCode }),
+
+  // Xóa thành viên khỏi nhóm (chỉ chủ nhóm)
+  removeMember: (groupCode: string, memberId: string, actorMemberId?: string | null) =>
+    apiRequest(`/groups/${groupCode}/members/${memberId}`, {
+      method: 'DELETE',
+      groupCode,
+      memberId: actorMemberId || undefined,
+      asOwner: true
+    }),
+
   // Activities & Expenses
   getActivities: (groupCode: string) =>
     apiRequest(`/groups/${groupCode}/activities`, { groupCode }),
@@ -164,7 +184,8 @@ export const api = {
     apiRequest(`/groups/${groupCode}/payments/${paymentId}/confirm`, {
       method: 'POST',
       groupCode,
-      memberId
+      memberId,
+      asOwner: true
     }),
 
   rejectPayment: (groupCode: string, memberId: string, paymentId: string, reason: string) =>
@@ -172,6 +193,7 @@ export const api = {
       method: 'POST',
       groupCode,
       memberId,
+      asOwner: true,
       body: JSON.stringify({ reason })
     }),
 
@@ -179,12 +201,13 @@ export const api = {
   recordReceived: (
     groupCode: string,
     memberId: string,
-    data: { debtorMemberId: string; amount: number; note?: string; idempotencyKey: string }
+    data: { debtorMemberId: string; creditorMemberId?: string; amount: number; note?: string; idempotencyKey: string }
   ) =>
     apiRequest(`/groups/${groupCode}/payments/record-received`, {
       method: 'POST',
       groupCode,
-      memberId,
+      memberId: memberId || undefined,
+      asOwner: Boolean(data.creditorMemberId),
       body: JSON.stringify(data)
     }),
 

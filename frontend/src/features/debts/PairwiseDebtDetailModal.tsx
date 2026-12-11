@@ -40,7 +40,8 @@ interface PairwiseDebtDetailModalProps {
   members?: { id: string; name: string; avatarUrl?: string | null }[];
   currentMemberId?: string | null;
   onOpenPaymentModal?: (recipientId?: string, defaultAmount?: number) => void;
-  onOpenRecordReceived?: (debtorId: string, amount: number) => void;
+  onOpenRecordReceived?: (debtorId: string, amount: number, creditorId?: string) => void;
+  isOwner?: boolean;
 }
 
 const shortName = (name: string) => name.trim().split(/\s+/).pop() || name;
@@ -58,7 +59,8 @@ export const PairwiseDebtDetailModal: React.FC<PairwiseDebtDetailModalProps> = (
   members,
   currentMemberId,
   onOpenPaymentModal,
-  onOpenRecordReceived
+  onOpenRecordReceived,
+  isOwner = false
 }) => {
   const [showSettled, setShowSettled] = useState(false);
   if (!pair) return null;
@@ -180,6 +182,17 @@ export const PairwiseDebtDetailModal: React.FC<PairwiseDebtDetailModalProps> = (
               className="mt-3 w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-xl flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
             >
               <HandCoins className="w-3.5 h-3.5" /> Ghi nhận đã nhận tiền
+            </button>
+          )}
+          {netAmount > 0 && !isMeCreditor && isOwner && onOpenRecordReceived && netDebtorId && netCreditorId && (
+            <button
+              onClick={() => {
+                onClose();
+                onOpenRecordReceived(netDebtorId, netAmount, netCreditorId);
+              }}
+              className="mt-2 w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 rounded-xl flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+            >
+              <HandCoins className="w-3.5 h-3.5" /> Xác nhận đã trả (làm hộ)
             </button>
           )}
         </div>

@@ -26,8 +26,10 @@ interface DebtsViewProps {
   dashboardData?: any;
   activities?: any[];
   onRefresh: () => void;
-  onOpenRecordReceived?: (debtorId: string, amount: number) => void;
+  onOpenRecordReceived?: (debtorId: string, amount: number, creditorId?: string) => void;
   onOpenPaymentModal: (recipientId?: string, defaultAmount?: number) => void;
+  /** Người tạo nhóm: được xác nhận đã trả nợ hộ các thành viên khác */
+  isOwner?: boolean;
 }
 
 export const DebtsView: React.FC<DebtsViewProps> = ({
@@ -40,7 +42,8 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
   activities,
   onRefresh,
   onOpenPaymentModal,
-  onOpenRecordReceived
+  onOpenRecordReceived,
+  isOwner = false
 }) => {
   const [activeTab, setActiveTab] = useState<'PAIRWISE' | 'OBLIGATIONS'>('PAIRWISE');
   const [isInitialDebtModalOpen, setIsInitialDebtModalOpen] = useState(false);
@@ -203,6 +206,19 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
                           title="Ghi nhận đã nhận tiền (trả ngoài app)"
                         >
                           Đã nhận
+                        </button>
+                      )}
+
+                      {isOwner && currentMemberId !== item.netCreditorId && onOpenRecordReceived && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenRecordReceived(item.netDebtorId, item.netAmount, item.netCreditorId);
+                          }}
+                          className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] px-2.5 py-2 rounded-xl transition"
+                          title={`Người tạo nhóm xác nhận ${debtorName} đã trả cho ${creditorName}`}
+                        >
+                          Đã trả
                         </button>
                       )}
 
@@ -388,6 +404,7 @@ export const DebtsView: React.FC<DebtsViewProps> = ({
         currentMemberId={currentMemberId}
         onOpenPaymentModal={onOpenPaymentModal}
         onOpenRecordReceived={onOpenRecordReceived}
+        isOwner={isOwner}
       />
 
       {/* Modal Xuất ảnh công nợ gửi Messenger */}

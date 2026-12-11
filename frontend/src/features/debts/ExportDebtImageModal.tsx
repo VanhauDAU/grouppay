@@ -1,11 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Download, Copy, Share2, Check, CheckCircle2, ArrowRight } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Download, Copy, Share2, Check, CheckCircle2, ArrowRight, QrCode, ListChecks, Clock } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { generateVietQrEmvCo, removeVietnameseTones } from '@tinhtien/shared';
 import { Avatar } from '../../components/common/Avatar.js';
 import { Modal } from '../../components/common/Modal.js';
 import { formatVND } from '../../utils/format.js';
-import { toPng, toBlob } from 'html-to-image';
+import { toBlob } from 'html-to-image';
 import { toast } from 'sonner';
 import { api } from '../../services/api.js';
+import { getFontEmbedCss } from '../../utils/fontEmbed.js';
 import {
   buildTransferBreakdown,
   summarizeActivity,
@@ -17,8 +20,25 @@ import {
 interface Member {
   id: string;
   name: string;
+  status?: string;
   avatarUrl?: string | null;
+  bankAccount?: {
+    bankBin: string;
+    bankCode?: string;
+    bankName?: string;
+    accountNumber: string;
+    accountHolder?: string;
+  } | null;
 }
+
+type Mode = 'DEBTS' | 'QR';
+
+// Ảnh 1x1 trong suốt: ảnh đại diện lỗi tải (link ngoài, chặn CORS) không làm hỏng cả ảnh xuất
+const TRANSPARENT_PX =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+const qrMemo = (s: string) =>
+  removeVietnameseTones(s).replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
 
 interface ExportDebtImageModalProps {
   isOpen: boolean;
@@ -126,8 +146,12 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
   activities = []
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<Mode>('DEBTS');
   const [isGenerating, setIsGenerating] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
+  // Ảnh tạo sẵn: iPhone chỉ cho mở bảng chia sẻ NGAY trong lúc bấm, không chờ tạo ảnh được
+  const [readyBlob, setReadyBlob] = useState<Blob | null>(null);
+  const renderSeqRef = useRef(0);
 
   const [prefs, setPrefs] = useState(loadPrefs);
   const updatePrefs = (next: Partial<typeof prefs>) => {
@@ -155,6 +179,43 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
     activities,
     unit
   );
+
+  // Khoản đã "Báo trả" nhưng người nhận chưa xác nhận: vẫn còn trong công nợ, ghi chú để khỏi hiểu nhầm
+  const pendingPayments: any[] = dashboardData?.pendingPayments || [];
+  const pendingOf = (fromId: string, toId: string, cap: number) =>
+    Math.min(
+      cap,
+      pendingPayments
+        .filter((p) => p.payer_member_id === fromId && p.recipient_member_id === toId)
+        .reduce((sum, p) => sum + (p.total_amount || 0), 0)
+    );
+  const totalPending = transferPlan.reduce((sum, t) => sum + pendingOf(t.fromId, t.toId, t.exact), 0);
+
+  // QR thanh toán: gom theo người nhận, mỗi người trả 1 mã có sẵn số tiền CHÍNH XÁC (không làm tròn)
+  const byCreditor: { id: string; name: string; total: number; items: typeof transferPlan }[] = [];
+  for (const t of transferPlan) {
+    let g = byCreditor.find((x) => x.id === t.toId);
+    if (!g) {
+      g = { id: t.toId, name: t.to, total: 0, items: [] };
+      byCreditor.push(g);
+    }
+    g.total += t.exact;
+    g.items.push(t);
+  }
+  byCreditor.sort((a, b) => b.total - a.total);
+  const membersWithBank = (members as Member[]).filter((m) => m.status !== 'REMOVED' && m.bankAccount?.accountNumber);
+  const missingBank = byCreditor.filter((g) => !memberById.get(g.id)?.bankAccount?.accountNumber);
+  const qrFor = (memberId: string, amount?: number, memo?: string) => {
+    const bank = memberById.get(memberId)?.bankAccount;
+    if (!bank?.accountNumber || !bank.bankBin) return null;
+    return generateVietQrEmvCo({
+      bankBin: bank.bankBin,
+      accountNumber: bank.accountNumber,
+      amount,
+      memo,
+      accountHolderName: bank.accountHolder
+    });
+  };
 
   // Tải chi tiết cách chia (tổng tiền, số người, ai trả) cho các khoản đang hiện trên ảnh
   const [details, setDetails] = useState<Record<string, any>>({});
@@ -211,21 +272,75 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
 
   const currentDateStr = new Date().toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
+  /**
+   * Chụp thẻ thành ảnh PNG. Safari hay thiếu ảnh/font ở lần chụp đầu -> chờ font tải xong
+   * và chụp nháp 1 lần trước khi chụp thật.
+   */
+  const renderBlob = useCallback(async () => {
+    const node = cardRef.current;
+    if (!node) return null;
+    if (document.fonts?.ready) await document.fonts.ready.catch(() => undefined);
+    const fontEmbedCSS = await getFontEmbedCss();
+    const opts = {
+      pixelRatio: 3,
+      backgroundColor: '#ffffff',
+      imagePlaceholder: TRANSPARENT_PX,
+      // Nhúng sẵn font (tránh ảnh bị font dự phòng); không lấy được thì bỏ qua thay vì báo lỗi
+      ...(fontEmbedCSS ? { fontEmbedCSS } : { skipFonts: true }),
+      width: node.offsetWidth,
+      height: node.offsetHeight
+    };
+    await toBlob(node, { ...opts, pixelRatio: 1 }).catch(() => null);
+    return toBlob(node, opts);
+  }, []);
+
+  // Tạo sẵn ảnh mỗi khi mở hộp / đổi chế độ / nội dung ảnh thay đổi
+  const renderKey = [
+    mode,
+    unit,
+    showDetail,
+    Object.keys(details).length,
+    transferPlan.map((t) => `${t.fromId}>${t.toId}:${t.amount}:${pendingOf(t.fromId, t.toId, t.exact)}`).join('|'),
+    (members as Member[]).map((m) => `${m.id}:${m.name}:${m.bankAccount?.accountNumber || ''}`).join('|')
+  ].join('#');
+  useEffect(() => {
+    if (!isOpen) {
+      setReadyBlob(null);
+      return;
+    }
+    const seq = ++renderSeqRef.current;
+    setReadyBlob(null);
+    const timer = window.setTimeout(async () => {
+      try {
+        const blob = await renderBlob();
+        if (seq === renderSeqRef.current) setReadyBlob(blob);
+      } catch (err) {
+        console.error(err);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, renderKey, renderBlob]);
+
+  const getBlob = async () => readyBlob || (await renderBlob());
+  const fileName = `${mode === 'QR' ? 'qr-thanh-toan' : 'cong-no'}-${groupCode}.png`;
+
+  const downloadBlob = (blob: Blob) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.download = fileName.replace('.png', `-${Date.now()}.png`);
+    link.href = url;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
   // Tải ảnh về máy
   const handleDownload = async () => {
-    if (!cardRef.current) return;
     try {
       setIsGenerating(true);
-      const dataUrl = await toPng(cardRef.current, {
-        quality: 0.95,
-        pixelRatio: 3,
-        backgroundColor: '#ffffff'
-      });
-      const link = document.createElement('a');
-      link.download = `cong-no-${groupCode}-${Date.now()}.png`;
-      link.href = dataUrl;
-      link.click();
-      toast.success('Đã tải ảnh công nợ về máy!');
+      const blob = await getBlob();
+      if (!blob) throw new Error('Blob generation failed');
+      downloadBlob(blob);
+      toast.success('Đã tải ảnh về máy!');
     } catch (err) {
       console.error(err);
       toast.error('Không thể tạo ảnh, vui lòng thử lại');
@@ -236,29 +351,34 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
 
   // Sao chép ảnh vào Clipboard (dán ngay vào Messenger/Zalo)
   const handleCopyImage = async () => {
-    if (!cardRef.current) return;
     try {
       setIsGenerating(true);
-      const blob = await toBlob(cardRef.current, {
-        quality: 0.95,
-        pixelRatio: 3,
-        backgroundColor: '#ffffff'
-      });
-
-      if (!blob) throw new Error('Blob generation failed');
-
-      if (navigator.clipboard && 'write' in navigator.clipboard && window.ClipboardItem) {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        setIsCopied(true);
-        setTimeout(() => setIsCopied(false), 2500);
-        toast.success('Đã sao chép ảnh! Bạn có thể dán (Ctrl+V) ngay vào Messenger / Zalo.');
-      } else {
-        // Fallback tải về nếu trình duyệt không hỗ trợ copy image
-        handleDownload();
+      if (!(navigator.clipboard && 'write' in navigator.clipboard && window.ClipboardItem)) {
+        const blob = await getBlob();
+        if (blob) downloadBlob(blob);
+        return;
       }
+      // Truyền Promise vào ClipboardItem: Safari yêu cầu gọi write() ngay trong lúc bấm
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'image/png': getBlob().then((b) => {
+            if (!b) throw new Error('Blob generation failed');
+            return b;
+          })
+        })
+      ]);
+      setIsCopied(true);
+      setTimeout(() => setIsCopied(false), 2500);
+      toast.success('Đã sao chép ảnh! Dán (Ctrl+V) vào Messenger / Zalo.');
     } catch (err) {
       console.error(err);
-      handleDownload();
+      const blob = await getBlob().catch(() => null);
+      if (blob) {
+        downloadBlob(blob);
+        toast.info('Trình duyệt không cho sao chép ảnh — đã tải ảnh về máy');
+      } else {
+        toast.error('Không thể tạo ảnh, vui lòng thử lại');
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -266,38 +386,65 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
 
   // Chia sẻ trực tiếp qua iOS / Android Share Sheet vào Messenger / Zalo
   const handleShare = async () => {
-    if (!cardRef.current) return;
-    try {
-      setIsGenerating(true);
-      const blob = await toBlob(cardRef.current, {
-        quality: 0.95,
-        pixelRatio: 3,
-        backgroundColor: '#ffffff'
-      });
-
-      if (!blob) throw new Error('Blob generation failed');
-
-      const file = new File([blob], `cong-no-${groupCode}.png`, { type: 'image/png' });
-
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: `Bảng công nợ nhóm ${groupName}`,
-          text: `Bảng tổng kết công nợ & chuyển tiền nhóm ${groupName}`
-        });
-      } else {
-        handleCopyImage();
-      }
-    } catch (err) {
-      // User cancelled share
-    } finally {
-      setIsGenerating(false);
+    if (!readyBlob) {
+      toast.info('Ảnh đang được tạo, bấm lại sau giây lát nhé');
+      return;
     }
+    const file = new File([readyBlob], fileName, { type: 'image/png' });
+    if (!(navigator.canShare && navigator.canShare({ files: [file] }))) {
+      handleCopyImage();
+      return;
+    }
+    try {
+      await navigator.share({
+        files: [file],
+        title: mode === 'QR' ? `QR thanh toán nhóm ${groupName}` : `Bảng công nợ nhóm ${groupName}`
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return; // người dùng tự đóng bảng chia sẻ
+      console.error(err);
+      downloadBlob(readyBlob);
+      toast.info('Không mở được bảng chia sẻ — đã tải ảnh về máy');
+    }
+  };
+
+  const bankLine = (memberId: string) => {
+    const bank = memberById.get(memberId)?.bankAccount;
+    if (!bank?.accountNumber) return null;
+    return (
+      <div className="text-[11px] text-slate-500 leading-tight">
+        <span className="font-bold text-slate-700">{bank.bankCode || bank.bankName}</span> ·{' '}
+        <span className="font-mono font-bold text-slate-700">{bank.accountNumber}</span>
+        {bank.accountHolder ? <span> · {bank.accountHolder}</span> : null}
+      </div>
+    );
   };
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Ảnh công nợ gửi nhóm" maxWidth="md">
       <div className="space-y-4">
+        {/* Chọn loại ảnh */}
+        <div className="flex bg-slate-200/70 p-1 rounded-2xl text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => setMode('DEBTS')}
+            className={`flex-1 px-3 py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
+              mode === 'DEBTS' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <ListChecks className="w-3.5 h-3.5" /> Bảng công nợ
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('QR')}
+            className={`flex-1 px-3 py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
+              mode === 'QR' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" /> QR thanh toán
+          </button>
+        </div>
+
         {/* Nút thao tác nhanh */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <button
@@ -325,12 +472,20 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
               className="col-span-2 sm:col-span-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center space-x-1.5 transition active:scale-95 disabled:opacity-50"
             >
               <Share2 className="w-4 h-4 text-slate-600" />
-              <span>Gửi vào Mess</span>
+              <span>{readyBlob ? 'Gửi vào Mess' : 'Đang tạo ảnh...'}</span>
             </button>
           )}
         </div>
 
+        {mode === 'QR' && missingBank.length > 0 && (
+          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+            Chưa cài VietQR: <b>{missingBank.map((g) => g.name).join(', ')}</b>. Vào tab <b>Thành viên</b> bấm biểu
+            tượng QR để cài tài khoản nhận tiền.
+          </div>
+        )}
+
         {/* Tùy chọn nội dung ảnh */}
+        {mode === 'DEBTS' && (
         <div className="space-y-2.5 rounded-2xl border border-slate-200/80 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Làm tròn</span>
@@ -364,6 +519,7 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
             </p>
           )}
         </div>
+        )}
 
         {/* Xem trước ảnh */}
         <div className="bg-slate-100/80 p-3 rounded-2xl">
@@ -382,7 +538,9 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
             <div className="px-4 pt-4 pb-3 bg-gradient-to-br from-slate-900 to-slate-700 text-white">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-semibold text-white/60 uppercase tracking-wider">Công nợ nhóm</div>
+                  <div className="text-[10px] font-semibold text-white/60 uppercase tracking-wider">
+                    {mode === 'QR' ? 'QR thanh toán' : 'Công nợ nhóm'}
+                  </div>
                   <div className="text-[17px] font-extrabold leading-tight truncate">{groupName}</div>
                 </div>
                 <div className="text-right flex-shrink-0">
@@ -394,6 +552,8 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
               </div>
             </div>
 
+            {mode === 'DEBTS' ? (
+            <>
             {/* Ai chuyển cho ai */}
             <div className="px-3 py-3">
               {transferPlan.length === 0 ? (
@@ -433,6 +593,16 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
                                     {formatVND(t.amount)}
                                   </span>
                                 </div>
+                                {pendingOf(t.fromId, t.toId, t.exact) > 0 && (
+                                  <div className="flex items-center justify-end gap-1 text-[10.5px] font-semibold text-amber-600">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    <span>
+                                      {pendingOf(t.fromId, t.toId, t.exact) >= t.exact
+                                        ? 'Đã báo trả, chờ xác nhận'
+                                        : `Đã báo trả ${formatVND(pendingOf(t.fromId, t.toId, t.exact))}, chờ xác nhận`}
+                                    </span>
+                                  </div>
+                                )}
                                 {showDetail && t.items.length > 0 && (
                                   <div className="mt-1 ml-[5px] pl-3 border-l-2 border-slate-200 space-y-1.5">
                                     {shown.map((it) => (
@@ -466,11 +636,107 @@ export const ExportDebtImageModal: React.FC<ExportDebtImageModalProps> = ({
               )}
             </div>
 
+            {totalPending > 0 && (
+              <div className="mx-3 mb-2 text-[10px] leading-snug text-amber-600 font-semibold text-center">
+                Trong đó {formatVND(totalPending)} đã báo trả, đang chờ người nhận xác nhận.
+              </div>
+            )}
             {(unit > 0 || droppedCount > 0) && (
               <div className="mx-3 mb-2 text-[9.5px] leading-snug text-slate-400 text-center">
                 {unit > 0 && <>≈ là số đã làm tròn đến {unitLabel}. </>}
                 {droppedCount > 0 && <>{droppedCount} khoản nhỏ làm tròn về 0đ nên không ghi. </>}
                 Số chính xác xem trong app.
+              </div>
+            )}
+            </>
+            ) : (
+              <div className="px-3 py-3 space-y-2.5">
+                {transferPlan.length > 0 ? (
+                  byCreditor.map((g) => {
+                    const m = memberById.get(g.id) as Member | undefined;
+                    const hasBank = Boolean(m?.bankAccount?.accountNumber);
+                    return (
+                      <div key={g.id} className="rounded-2xl border border-slate-100 bg-slate-50/60 px-3.5 py-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Avatar name={g.name} avatarUrl={m?.avatarUrl} size="xs" />
+                          <span className="text-[13px] font-extrabold text-slate-900 truncate">{g.name}</span>
+                          <span className="ml-auto text-[11.5px] font-bold text-emerald-700 whitespace-nowrap">
+                            nhận {formatVND(g.total)}
+                          </span>
+                        </div>
+                        <div className="pl-8 mt-0.5">
+                          {hasBank ? (
+                            bankLine(g.id)
+                          ) : (
+                            <div className="text-[11px] text-amber-600 font-semibold">
+                              Chưa cài tài khoản nhận tiền — hỏi {g.name} số tài khoản
+                            </div>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 mt-2">
+                          {g.items.map((t) => {
+                            const qr = qrFor(t.toId, t.exact, qrMemo(`${t.from} tra ${t.to}`));
+                            const pending = pendingOf(t.fromId, t.toId, t.exact);
+                            return (
+                              <div
+                                key={t.fromId}
+                                className="bg-white rounded-xl border border-slate-200 p-2 flex flex-col items-center"
+                              >
+                                {qr ? (
+                                  <QRCodeSVG value={qr} size={104} level="M" />
+                                ) : (
+                                  <div className="w-[104px] h-[104px] rounded-lg bg-slate-100 flex items-center justify-center text-[10px] text-slate-400">
+                                    Chưa có QR
+                                  </div>
+                                )}
+                                <div className="mt-1.5 text-[11px] font-bold text-slate-700 truncate max-w-full">
+                                  {t.from} quét
+                                </div>
+                                <div className="text-[12.5px] font-extrabold text-rose-600 tabular-nums">
+                                  {formatVND(t.exact)}
+                                </div>
+                                {pending > 0 && (
+                                  <div className="text-[9.5px] font-semibold text-amber-600 text-center">
+                                    Đã báo trả, chờ xác nhận
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : membersWithBank.length > 0 ? (
+                  <>
+                    <div className="text-center text-[12px] font-bold text-emerald-700">
+                      Không ai nợ ai 🎉 · QR nhận tiền của các thành viên
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {membersWithBank.map((m) => {
+                        const qr = qrFor(m.id);
+                        return (
+                          <div key={m.id} className="bg-white rounded-xl border border-slate-200 p-2 flex flex-col items-center">
+                            {qr && <QRCodeSVG value={qr} size={104} level="M" />}
+                            <div className="mt-1.5 text-[11.5px] font-extrabold text-slate-800 truncate max-w-full">
+                              {m.name}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate max-w-full">
+                              {m.bankAccount?.bankCode} · {m.bankAccount?.accountNumber}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div className="py-5 text-center text-[12px] text-slate-500">Chưa thành viên nào cài VietQR nhận tiền.</div>
+                )}
+                {transferPlan.length > 0 && (
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 text-[10.5px] text-slate-500 text-center">
+                    Mở app ngân hàng → Quét QR có tên mình → số tiền điền sẵn
+                  </div>
+                )}
               </div>
             )}
             <div className="pb-2.5 text-center text-[9px] font-semibold text-slate-300">Sổ Nợ Nghĩa Tình</div>

@@ -138,12 +138,31 @@ export function App() {
               publicCode: group.publicCode || currentGroupCode,
               name: group.name,
               memberName: me?.name || null,
-              memberCount: mData?.length
+              memberCount: mData?.filter((m: any) => m.status !== 'REMOVED').length
             });
           }
           if (mData) {
-            setMembers(mData);
-            if (!requestedMemberId || !mData.some((m: any) => m.id === requestedMemberId)) {
+            // /sync trả thông tin ngân hàng dạng phẳng -> gom lại thành bankAccount cho các màn hình dùng chung
+            const normalized = mData.map((m: any) => ({
+              ...m,
+              bankAccount:
+                m.bankAccount ||
+                (m.accountNumber
+                  ? {
+                      bankBin: m.bankBin,
+                      bankCode: m.bankCode,
+                      bankName: m.bankName,
+                      accountNumber: m.accountNumber,
+                      accountHolder: m.accountHolder,
+                      isQrEnabled: m.isQrEnabled === undefined ? true : Boolean(m.isQrEnabled)
+                    }
+                  : null)
+            }));
+            setMembers(normalized);
+            if (
+              !requestedMemberId ||
+              !normalized.some((m: any) => m.id === requestedMemberId && m.status !== 'REMOVED')
+            ) {
               setIsSelectMemberOpen(true);
             }
           }
@@ -392,10 +411,15 @@ export function App() {
   };
 
   const [receivedFrom, setReceivedFrom] = useState<{ id: string; name: string; avatarUrl?: string | null; amount: number } | null>(null);
-  const handleOpenRecordReceived = (debtorId: string, amount: number) => {
+  const [receivedBy, setReceivedBy] = useState<{ id: string; name: string } | null>(null);
+  // creditorId: chủ nhóm xác nhận hộ cho người nhận khác (bỏ trống = chính mình nhận)
+  const handleOpenRecordReceived = (debtorId: string, amount: number, creditorId?: string) => {
     const m = members.find((x: any) => x.id === debtorId);
+    const cr = creditorId ? members.find((x: any) => x.id === creditorId) : null;
+    setReceivedBy(cr && cr.id !== currentMember?.id ? { id: cr.id, name: cr.name } : null);
     if (m) setReceivedFrom({ id: m.id, name: m.name, avatarUrl: m.avatarUrl, amount });
   };
+  const isGroupOwner = Boolean(getOwnerToken(currentGroupCode));
 
   const handleOpenPayment = (recipientId?: string, defaultAmount?: number) => {
     setPaymentRecipientId(recipientId || null);
@@ -681,6 +705,7 @@ export function App() {
             onRefresh={fetchAllData}
             onOpenPaymentModal={handleOpenPayment}
             onOpenRecordReceived={handleOpenRecordReceived}
+            isOwner={isGroupOwner}
           />
         )}
 
@@ -692,6 +717,7 @@ export function App() {
             onRefresh={fetchAllData}
             busyPaymentIds={busyPaymentIds}
             runPaymentAction={runPaymentAction}
+            isOwner={isGroupOwner}
           />
         )}
 
@@ -705,6 +731,7 @@ export function App() {
             onOpenAddModal={() => setIsAddMemberOpen(true)}
             onCloseAddModal={() => setIsAddMemberOpen(false)}
             onOpenBankConfig={(m) => setBankConfigMember(m)}
+            isOwner={isGroupOwner}
             onOpenThemePicker={(m) => {
               setProfileTargetMember(m);
               setIsProfileModalOpen(true);
@@ -790,6 +817,7 @@ export function App() {
         groupCode={currentGroupCode}
         currentMemberId={currentMember?.id}
         debtor={receivedFrom}
+        creditor={receivedBy}
         onSuccess={fetchAllData}
       />
 

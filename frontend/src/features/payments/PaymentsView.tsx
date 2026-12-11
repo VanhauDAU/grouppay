@@ -24,6 +24,8 @@ interface PaymentsViewProps {
     action: () => Promise<{ success: boolean; error?: string }>,
     successMsg: string
   ) => Promise<boolean>;
+  /** Người tạo nhóm: xác nhận / từ chối hộ người nhận */
+  isOwner?: boolean;
 }
 
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
@@ -32,7 +34,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   payments,
   onRefresh,
   busyPaymentIds = [],
-  runPaymentAction
+  runPaymentAction,
+  isOwner = false
 }) => {
   const [rejectingPaymentId, setRejectingPaymentId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -106,6 +109,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             const isMeRecipient =
               p.recipient_member_id === currentMemberId ||
               p.allocations?.some((a: any) => a.recipient_member_id === currentMemberId);
+            // Chủ nhóm được duyệt hộ khi người nhận không phải mình
+            const canActAsRecipient = isMeRecipient || isOwner;
 
             return (
               <div
@@ -163,7 +168,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 {/* Thao tác duyệt / từ chối / hủy khi đang PENDING */}
                 {isPending && (
                   <div className="mt-3 pt-3 border-t border-amber-100 flex items-center justify-end space-x-2">
-                    {isMeRecipient && (
+                    {canActAsRecipient && (
                       <>
                         <button
                           onClick={() => handleConfirm(p.id)}
@@ -171,14 +176,20 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl flex items-center space-x-1 shadow-sm transition"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{busyPaymentIds.includes(p.id) ? 'Đang xử lý...' : 'Xác nhận đã nhận'}</span>
+                          <span>
+                            {busyPaymentIds.includes(p.id)
+                              ? 'Đang xử lý...'
+                              : isMeRecipient
+                              ? 'Xác nhận đã nhận'
+                              : 'Xác nhận hộ'}
+                          </span>
                         </button>
                         <button
                           onClick={() => setRejectingPaymentId(p.id)}
                           disabled={isBusy}
                           className="bg-slate-100 hover:bg-rose-50 text-rose-600 font-semibold text-xs px-3 py-1.5 rounded-xl transition"
                         >
-                          Từ chối
+                          {isMeRecipient ? 'Từ chối' : 'Từ chối hộ'}
                         </button>
                       </>
                     )}

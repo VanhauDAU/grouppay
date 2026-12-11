@@ -11,6 +11,7 @@ interface Member {
   id: string;
   name: string;
   avatarUrl?: string | null;
+  status?: string;
 }
 
 interface PaymentModalProps {
@@ -46,7 +47,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   // Chỉ hiện những người mình đang thực sự nợ (nếu có dữ liệu), tránh báo trả nhầm người
   const owedIds = new Set(peopleIOwe.map((p) => p.creditorId));
   const otherMembers = members.filter(
-    (m) => m.id !== currentMemberId && (owedIds.size === 0 || owedIds.has(m.id) || m.id === initialRecipientId)
+    (m) => m.id !== currentMemberId && m.status !== 'REMOVED' && (owedIds.size === 0 || owedIds.has(m.id) || m.id === initialRecipientId)
   );
   const [recipientId, setRecipientId] = useState<string>('');
   const [amount, setAmount] = useState<number | ''>('');

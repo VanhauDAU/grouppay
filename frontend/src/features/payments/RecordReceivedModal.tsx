@@ -13,6 +13,8 @@ interface RecordReceivedModalProps {
   groupCode: string;
   currentMemberId?: string | null;
   debtor: { id: string; name: string; avatarUrl?: string | null; amount: number } | null;
+  /** Chủ nhóm xác nhận HỘ: người nhận tiền là thành viên khác (không phải mình) */
+  creditor?: { id: string; name: string } | null;
   onSuccess: () => void;
 }
 
@@ -28,6 +30,7 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
   groupCode,
   currentMemberId,
   debtor,
+  creditor,
   onSuccess
 }) => {
   const [amount, setAmount] = useState<number | ''>('');
@@ -45,25 +48,32 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
 
   if (!debtor) return null;
   const amt = Number(amount) || 0;
+  const onBehalf = Boolean(creditor && creditor.id !== currentMemberId);
+  const creditorLabel = onBehalf ? creditor!.name : 'bạn';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentMemberId) return toast.error('Vui lòng chọn tên của bạn trước');
-    if (amt <= 0) return toast.error('Nhập số tiền đã nhận');
-    if (amt > debtor.amount) return toast.error(`${debtor.name} chỉ đang nợ bạn ${formatVND(debtor.amount)}`);
+    if (!currentMemberId && !onBehalf) return toast.error('Vui lòng chọn tên của bạn trước');
+    if (amt <= 0) return toast.error('Nhập số tiền đã trả');
+    if (amt > debtor.amount) return toast.error(`${debtor.name} chỉ đang nợ ${creditorLabel} ${formatVND(debtor.amount)}`);
     if (lockRef.current) return;
     lockRef.current = true;
     setIsSubmitting(true);
     try {
-      const res: any = await api.recordReceived(groupCode, currentMemberId, {
+      const res: any = await api.recordReceived(groupCode, currentMemberId || '', {
         debtorMemberId: debtor.id,
+        creditorMemberId: onBehalf ? creditor!.id : undefined,
         amount: amt,
         note: note.trim() || undefined,
         idempotencyKey: keyRef.current
       });
       if (res.success) {
         playSound('money');
-        toast.success(`Đã ghi nhận nhận ${formatVND(amt)} từ ${debtor.name}`);
+        toast.success(
+          onBehalf
+            ? `Đã xác nhận ${debtor.name} trả ${formatVND(amt)} cho ${creditor!.name}`
+            : `Đã ghi nhận nhận ${formatVND(amt)} từ ${debtor.name}`
+        );
         onSuccess();
         onClose();
       } else {
@@ -80,20 +90,20 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Ghi nhận đã nhận tiền" maxWidth="sm">
+    <Modal isOpen={isOpen} onClose={onClose} title={onBehalf ? 'Xác nhận đã trả nợ (làm hộ)' : 'Ghi nhận đã nhận tiền'} maxWidth="sm">
       <form onSubmit={submit} className="space-y-3.5">
         <div className="flex items-center gap-3 bg-slate-50 border border-slate-200/80 p-3 rounded-2xl">
           <Avatar name={debtor.name} avatarUrl={debtor.avatarUrl} size="sm" />
           <div className="text-xs">
             <div className="font-bold text-slate-800">{debtor.name}</div>
             <div className="text-slate-500">
-              đang nợ bạn <b className="text-emerald-600">{formatVND(debtor.amount)}</b>
+              đang nợ {creditorLabel} <b className="text-emerald-600">{formatVND(debtor.amount)}</b>
             </div>
           </div>
         </div>
 
         <div>
-          <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">Số tiền đã nhận</label>
+          <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1.5">{onBehalf ? 'Số tiền đã trả' : 'Số tiền đã nhận'}</label>
           <div className="relative">
             <input
               type="text"
@@ -113,7 +123,7 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
               onClick={() => setAmount(debtor.amount)}
               className="mt-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg"
             >
-              Nhận đủ {formatVND(debtor.amount)}
+              {onBehalf ? 'Trả đủ' : 'Nhận đủ'} {formatVND(debtor.amount)}
             </button>
           )}
         </div>
@@ -129,7 +139,11 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
 
         <div className="flex gap-2 text-[11px] text-slate-500 bg-amber-50/70 border border-amber-200/70 p-2.5 rounded-xl">
           <Info className="w-3.5 h-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
-          <span>Dùng khi {debtor.name} đã trả ngoài app hoặc quên bấm "Báo trả". Khoản nợ được trừ ngay và {debtor.name} sẽ nhận thông báo.</span>
+          <span>
+            {onBehalf
+              ? `Bạn là người tạo nhóm nên được xác nhận thay ${creditor!.name}. Khoản nợ được trừ ngay, lưu lịch sử và ${debtor.name} sẽ nhận thông báo.`
+              : `Dùng khi ${debtor.name} đã trả ngoài app hoặc quên bấm "Báo trả". Khoản nợ được trừ ngay và ${debtor.name} sẽ nhận thông báo.`}
+          </span>
         </div>
 
         <button
@@ -138,7 +152,9 @@ export const RecordReceivedModal: React.FC<RecordReceivedModalProps> = ({
           className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-3 rounded-2xl text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] disabled:opacity-50"
         >
           <HandCoins className="w-4 h-4" />
-          {isSubmitting ? 'Đang lưu...' : `Xác nhận đã nhận ${amt > 0 ? formatVND(amt) : ''}`}
+          {isSubmitting
+            ? 'Đang lưu...'
+            : `${onBehalf ? 'Xác nhận đã trả' : 'Xác nhận đã nhận'} ${amt > 0 ? formatVND(amt) : ''}`}
         </button>
       </form>
     </Modal>
