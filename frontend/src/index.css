@@ -151,3 +151,26 @@ body {
   0%, 70% { left: -60%; }
   100% { left: 130%; }
 }
+
+/* Vùng in danh sách khoản chi */
+#print-area {
+  display: none;
+}
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  body > *:not(#print-area) {
+    display: none !important;
+  }
+  #print-area {
+    display: block !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+}

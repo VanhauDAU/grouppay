@@ -685,6 +685,7 @@ export function App() {
         {activeTab === 'ACTIVITIES' && (
           <ActivitiesView
             groupCode={currentGroupCode}
+            groupName={groupInfo?.name}
             currentMemberId={currentMember?.id}
             members={members}
             activities={activities}
